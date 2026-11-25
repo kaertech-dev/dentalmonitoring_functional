@@ -10,7 +10,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['img_qual.py', 'goniometer.py', 's3_functest.py', 's3_helpers.py'],
     noarchive=False,
     optimize=0,
 )

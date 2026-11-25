@@ -129,15 +129,6 @@ def get_final_status(test_name: str, raw_values: dict):
 def dotcenter():
     image = cv2.imread(r"C:\Users\Bryan Bascos\Desktop\DM Lumyo images\K20462940119_lf110.jpg")
     grayscale = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    # ret, centers = cv2.findCirclesGrid(grayscale, (50,50), cv2.CALIB_CB_SYMMETRIC_GRID)
-    # if ret:
-    #     print('circles', len(centers))
-    #     cv2.drawChessboardCorners(grayscale, (50,50), centers, ret)
-    #     cv2.imshow("window", grayscale)
-    #     cv2.waitKey(0)
-    #     cv2.destroyAllWindows()
-    # else:
-    #     print('no circles')
 
     ret, thresh1 = cv2.threshold(grayscale, 70, 255, cv2.THRESH_TOZERO)
     contours, _ = cv2.findContours(thresh1, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
@@ -194,15 +185,23 @@ def http_api_test():
                                 headers={'content-type': 'application/json'}, 
                                 data=json.dumps(ui_led_ctrl))
             print('---', resp.status_code, resp.content.decode())
-        elif 'cap' in inp:
-            ret, frame = camera.read()
-            cv2.imshow('', frame)
-            cv2.waitKey(0)
+        # elif 'cap' in inp:
+        #     ret, frame = camera.read()
+        #     cv2.imshow('', frame)
+        #     cv2.waitKey(0)
+        elif 'capture' in inp:
+            resp = requests.get('http://' + device_ip + '/take-pictures')
+            print('---', resp.status_code, resp.content)
+            if resp.status_code == 201:
+                image_name = resp.content.decode().get('center')
+                cv2.imshow(image_name, )
         elif 'end test' in inp:
             break
         else:
-            print('--- invalid command')
-            pass
+            # print('--- invalid command')
+            # pass
+            resp = requests.get(f'http://{device_ip}/{inp}')
+            print('---', resp.status_code, resp.content.decode())
 
 if __name__=="__main__":
     # other_main()

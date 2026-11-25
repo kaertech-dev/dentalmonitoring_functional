@@ -1,9 +1,10 @@
 import os
+# import re
 import sys
 import cv2
 import pywifi
 import numpy as np
-from datetime import datetime
+# from datetime import datetime
 from pywifi import const
 
 import PyQt6.QtBluetooth as QtBt
@@ -13,7 +14,7 @@ from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkRepl
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QUrl, QObject, QByteArray
 from PyQt6 import uic
 
-from goniometer import GWorker as Goniometer
+# from goniometer import GWorker as Goniometer
 
 Q_OK = QMessageBox.StandardButton.Ok
 Q_YES = QMessageBox.StandardButton.Yes
@@ -437,7 +438,7 @@ class HTTPRequest(QObject):
         self.request = QNetworkRequest()
         self.responses = {}
 
-    def read_response(self, request_id: str) -> QByteArray|None:
+    def read_response(self, request_id: str, ret_code: bool = False) -> QByteArray|tuple[bool,QByteArray]|None:
         # print('======')
         # print('Request Objects:')
         # for id, resp in self.responses.items():
@@ -445,15 +446,30 @@ class HTTPRequest(QObject):
         #     print('-----', resp.isRunning())
         # print('======')
         
-        reply_object = self.responses.get(request_id)
+        reply_object: QNetworkReply = self.responses.get(request_id)
         if not reply_object:
             return None
         
         if reply_object.error() == QNetworkReply.NetworkError.NoError:
+            status_code = reply_object.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            # content_type = reply_object.header(QNetworkRequest.KnownHeaders.ContentTypeHeader)
+            content_type = reply_object.rawHeader(b"Content-Type")
+            # print(f"- HTTP Request:", request_id, status_code, content_type)
+
+            # bnd_search = re.search(r'boundary="?([^";]+)"?', content_type)
+            # if not bnd_search:
+            #     byte_content = reply_object.readAll()
+            # else:
+            #     boundary = b"--" + bnd_search.group(1).encode('utf-8')
+            #     print('----', boundary)
+            #     byte_content = reply_object.readAll().split(boundary)
             byte_content = reply_object.readAll()
             this_obj = self.responses.pop(request_id)
             this_obj.deleteLater()
-            return byte_content
+            if not ret_code:
+                return byte_content
+            else:
+                return status_code, byte_content
         else:
             return None
 
@@ -623,13 +639,13 @@ class WifiThread(QObject):
 class StackedUI(QDialog):
     done_measure = pyqtSignal(str, str, int)
     led_okay = pyqtSignal(float)
-    done_stream = pyqtSignal(str)
+    done_stream = pyqtSignal()
     fail_reason = pyqtSignal(str)
     alt_signal = pyqtSignal(dict)
 
     def __init__(self, test_limits: dict, config: dict):
         super().__init__()
-        uic.loadUi(get_path('layout/widget_stack_s3.ui'), self)
+        uic.loadUi(get_path('layout/widget_stack.ui'), self)
 
         self.dut.setPixmap(QPixmap(get_path(r"static/camera3_vid-0")))
         self.bench_pc.setPixmap(QPixmap(get_path(r"static/computer-2.png")))
@@ -670,9 +686,8 @@ class StackedUI(QDialog):
                             self.s2_dft: self.dft_viewer,
                             self.s3_lft80: self.lft_80_viewer,
                             self.s4_lft110: self.lft_110_viewer,
-                            self.s6_calibration: self.calibration,
                             self.s5_stream: self.stream_viewer,
-                            self.s7_chrg: self.chrg_widget}
+                            self.s6_chrg: self.chrg_widget}
         
         self.side_tabs = QButtonGroup()
         for idx, button in enumerate(self.widget_list.keys(), 1):
@@ -821,55 +836,41 @@ class StackedUI(QDialog):
             cv2.imwrite(f'photos/{serial_num}_dark.jpg', raw_image)
             
             grayscale = cv2.cvtColor(raw_image, cv2.COLOR_BGR2GRAY)
-            mono_hist = cv2.calcHist([grayscale], [0], None, [256], [0,256])
+            # mono_hist = cv2.calcHist([grayscale], [0], None, [256], [0,256])
+            # hot_pixels = int(mono_hist[255])
             
-            # measure luminance
-            average_luminance = np.average(grayscale, axis=(0,1)).item()
+            average_luminance = get_luminance(grayscale)
+            snr_db = get_snr(grayscale)
             
-            # measure hot pixels
-            hot_pixels = int(mono_hist[255])
-
-            # snr
-            mean_val, std_dev = cv2.meanStdDev(grayscale)
-            mean_val = mean_val[0][0]
-            std_dev = std_dev[0][0]
-
-            if std_dev != 0:
-                snr_db = 20 * np.log10(mean_val / std_dev)
-            else:
-                snr_db = float('inf')
-
-            # self.df_results = {'lum': round(average_luminance, 2), 'snr': round(snr_db.item(), 2)}
-            
-            alt_results = {'df_lumi': round(average_luminance, 2), 'df_snr': round(snr_db.item(), 2)}
-            self.alt_signal.emit(alt_results)
+            alt_results = {'df_lumi': average_luminance, 'df_snr': snr_db}
             dft_status = self.get_final_status('dark_frame_test', alt_results)
-            self.done_measure.emit(cam_name, 'dark', dft_status)
         except TypeError:
             alt_results = {'df_lumi': -1, 'df_snr': 0}
+            dft_status = 0
+        finally:
             self.alt_signal.emit(alt_results)
-            self.done_measure.emit(cam_name, 'dark', 0)
+            self.done_measure.emit(cam_name, 'dark', dft_status)
 
     def lft_start(self, serial_num, cam_name, distance, content):
         pixmap = QPixmap()
         pixmap.loadFromData(content)
         try:
             raw_image = self.bytesToImage(content)
+            cv2.imwrite(f'photos/{serial_num}_lf{distance}.jpg', raw_image)
 
             if distance == 80:
-                # cv2.imwrite(f'photos/{serial_num}_lf80.jpg', raw_image)
                 self.camera_name_lft80.setText(cam_name.upper())
                 self.s3_lft80.setChecked(True)
                 self.lft_80_pixlabel.setPixmap(pixmap)
             elif distance == 110:
-                # cv2.imwrite(f'photos/{serial_num}_lf110.jpg', raw_image)
                 self.camera_name_lft110.setText(cam_name.upper())
                 self.s4_lft110.setChecked(True)
                 self.lft_110_pixlabel.setPixmap(pixmap)
 
             grayscale = cv2.cvtColor(raw_image, cv2.COLOR_BGR2GRAY)
             if distance == 110:
-                average_luminance = round(np.average(grayscale, axis=(0,1)).item(), 3)
+                # average_luminance = round(np.average(grayscale, axis=(0,1)).item(), 3)
+                average_luminance = get_luminance(grayscale)
                 self.led_okay.emit(average_luminance)
             
             # mono_hist = cv2.calcHist([grayscale], [0], None, [256], [0,256])
@@ -881,89 +882,25 @@ class StackedUI(QDialog):
             # num_dead_pixels = mono_hist[0].item()
             # num_dead_pixels = -1
 
-            # align the image using dot grid
-            # rot_angle = self.getAngle(self.raw_image)
-            # adjusted = self.alignImage(self.raw_image, rot_angle)
-
-            try:
-                # Michelson contrast
-                min_int = np.amin(grayscale).item()
-                max_int = np.amax(grayscale).item()
-                m_cont = round((max_int - min_int) / (max_int + min_int), 4)
-                # !! if minimum int = 0, it would always return a value of 1.0
-            except:
-                m_cont = None
-
-            try:
-                # color ratio
-                channel_sums = np.sum(raw_image, axis=(0,1))
-                blue_sum = channel_sums[0].item()
-                green_sum = channel_sums[1].item()
-                red_sum = channel_sums[2].item()
-                r2g_ratio = round(red_sum / green_sum, 4)
-                b2g_ratio = round(blue_sum / green_sum, 4)
-            except:
-                r2g_ratio = None
-                b2g_ratio = None
-
             # calculate mtf50 = 100% * Cf/Co, where C = (Vmax - Vmin)/(Vmax + Vmin)
             # Co = Vmax & Vmin at low-frequency (i.e. clear sharp edge)
             # Cf = Vmax & Vmin where the mtf50 value is 50%
 
-            try:
-                # sharpness method 1:
-                laplacian = cv2.Laplacian(grayscale, cv2.CV_64F)
-                variance = round(laplacian.var().items(), 2)
-                print('lapvar', variance) # higher value = sharper
+            m_cont = get_contrast(grayscale)
+            r2g_ratio, b2g_ratio = get_white_drift(raw_image)
+            varlap = get_sharpness(grayscale)
+            circle_count = get_dot_count(grayscale)
+            snr_db = get_snr(grayscale)
 
-                # sharpness method 2:
-                gx = cv2.Sobel(grayscale, cv2.CV_64F, 1, 0, ksize=3)
-                gy = cv2.Sobel(grayscale, cv2.CV_64F, 0, 1, ksize=3)
-                gradient = gx**2 + gy**2
-                sobel = np.mean(gradient)
-                print('sobel', sobel) # higher value = sharper
-            except:
-                variance = None
-                # sobel = None
-
-            cv2.imwrite(f'photos/{serial_num}_lf{distance}.jpg', raw_image)
-
-            try:
-                # dot grid detection
-                circle_count = 0
-                ret, thresh1 = cv2.threshold(grayscale, 70, 255, cv2.THRESH_TOZERO)
-                contours, _ = cv2.findContours(thresh1, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-                for i, ctr in enumerate(contours):
-                    (x,y), radius = cv2.minEnclosingCircle(ctr)
-                    if radius <= 13 and radius >= 5:
-                        circle_count += 1
-            except:
-                circle_count = None
-
-            try:
-                mean_val, std_dev = cv2.meanStdDev(grayscale)
-                mean_val = mean_val[0][0]
-                std_dev = std_dev[0][0]
-
-                if std_dev != 0:
-                    snr_db = 20 * np.log10(mean_val / std_dev)
-                    snr_db = round(snr_db.item(), 2)
-                else:
-                    snr_db = None
-            except:
-                snr_db = None
-
-            temp = {'reso': variance, 'contrast': m_cont, 
+            temp = {'reso': varlap, 'contrast': m_cont, 
                     'r2g': r2g_ratio, 'b2g': b2g_ratio, 
                     'snr': snr_db, 'dotgrid': circle_count}
 
             alt_results = {}
             for key, value in temp.items():
                 alt_results[f"lf{distance}_{key}"] = value
-
-            self.alt_signal.emit(alt_results)
+            
             lft_status = self.get_final_status(f'lit_frame_{distance}mm', alt_results)
-            self.done_measure.emit(cam_name, f'lit_{distance}', lft_status)
         except:
             if distance == 80:
                 alt_results = {'lf80_reso': -1, 'lf80_contrast': -1, 
@@ -973,9 +910,10 @@ class StackedUI(QDialog):
                 alt_results = {'lf110_reso': -1, 'lf110_contrast': -1, 
                                 'lf110_r2g': -1, 'lf110_b2g': -1, 
                                 'lf110_snr': 0, 'lf110_dotgrid': -1}
-
+            lft_status = 0
+        finally:
             self.alt_signal.emit(alt_results)
-            self.done_measure.emit(cam_name, f'lit_{distance}', 0)
+            self.done_measure.emit(cam_name, f'lit_{distance}', lft_status)
 
     def get_final_status(self, test_name: str, raw_values: dict):
         params_list = self.test_limits.get(test_name)
@@ -983,7 +921,7 @@ class StackedUI(QDialog):
         for key, value in raw_values.items():
             param_name = key.split('_')[-1]
             limits = params_list.get(param_name)
-            print(key, value, limits)
+            # print(key, value, limits)
             if not limits or value is None:
                 continue
 
@@ -1013,7 +951,7 @@ class StackedUI(QDialog):
             self.fail_reason.emit('STREAM_FAIL')
 
     def stream_stop(self):
-        self.done_stream.emit(self.camera_name_sv.text().lower())
+        self.done_stream.emit()
         try:
             self.vthread.stream_error.disconnect()
             self.vthread.change_pixmap_signal.disconnect()
@@ -1050,6 +988,84 @@ class StackedUI(QDialog):
         if self.parent():
             event.ignore()
             self.hide()
+
+def get_luminance(grayscale):
+    lumi = np.average(grayscale, axis=(0,1)).item()
+    return round(lumi, 2)
+
+def get_snr(grayscale):
+    try:
+        mean_val, std_dev = cv2.meanStdDev(grayscale)
+        mean_val = mean_val[0][0]
+        std_dev = std_dev[0][0]
+
+        if std_dev != 0:
+            snr_db = 20 * np.log10(mean_val / std_dev)
+            return round(snr_db.item(), 2)
+
+        return 0
+    except Exception as e:
+        print('SNR error --', e)
+        return None
+
+def get_contrast(grayscale):
+    try:
+        # Michelson contrast
+        min_int = np.amin(grayscale).item()
+        max_int = np.amax(grayscale).item()
+        return round((max_int - min_int) / (max_int + min_int), 4)
+    except Exception as e:
+        print('Contrast error --', e)
+        return None
+
+def get_white_drift(colored):
+    try:
+        # color ratio
+        channel_sums = np.sum(colored, axis=(0,1))
+        blue_sum = channel_sums[0].item()
+        green_sum = channel_sums[1].item()
+        red_sum = channel_sums[2].item()
+        r2g_ratio = round(red_sum / green_sum, 4)
+        b2g_ratio = round(blue_sum / green_sum, 4)
+        return r2g_ratio, b2g_ratio
+    except Exception as e:
+        print('WB error --', e)
+        return None, None
+
+def get_sharpness(grayscale):
+    try:
+        # sharpness method 1:
+        laplacian = cv2.Laplacian(grayscale, cv2.CV_64F)
+        variance = round(laplacian.var().item(), 2)
+        print('lapvar', variance) # higher value = sharper
+        return variance
+
+        # sharpness method 2:
+        # gx = cv2.Sobel(grayscale, cv2.CV_64F, 1, 0, ksize=3)
+        # gy = cv2.Sobel(grayscale, cv2.CV_64F, 0, 1, ksize=3)
+        # gradient = gx**2 + gy**2
+        # sobel = np.mean(gradient)
+        # print('sobel', sobel) # higher value = sharper
+    except Exception as e:
+        print('Sharpness error --', e)
+        return None
+        # sobel = None
+
+def get_dot_count(grayscale):
+    try:
+        # dot grid detection
+        circle_count = 0
+        ret, thresh1 = cv2.threshold(grayscale, 70, 255, cv2.THRESH_TOZERO)
+        contours, _ = cv2.findContours(thresh1, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+        for i, ctr in enumerate(contours):
+            (x,y), radius = cv2.minEnclosingCircle(ctr)
+            if radius <= 13 and radius >= 5:
+                circle_count += 1
+
+        return circle_count
+    except Exception as e:
+        print('Dot Count error --', e)
+        return None
 
 if __name__=='__main__':
     import sys
