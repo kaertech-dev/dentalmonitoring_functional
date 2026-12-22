@@ -49,7 +49,7 @@ class MainWindow(QMainWindow):
     def __init__(self, version):
         super().__init__()
         uic.loadUi(get_path('layout/functional_test.ui'), self)
-        self.main_title.setText('FOR S3 ONLY, NO M1')
+        self.main_title.setText('Lumyo S3 Functional Tester')
         kaertech_logo = QImage(get_path(r"static/kaertech_logo.png")).scaled(90, 90, transformMode=Qt.TransformationMode.SmoothTransformation)
         self.logo_left.setPixmap(QPixmap.fromImage(kaertech_logo))
         dm_logo = QImage(get_path(r"static/dental_logo.png")).scaledToWidth(160, Qt.TransformationMode.SmoothTransformation)
@@ -1099,8 +1099,12 @@ class MainWindow(QMainWindow):
                 res = QMessageBox.critical(self, 'Error', 'Power Supply not detected', Q_OK)
                 if self.mode_label.text() == 'PRODUCTION':
                     return
+
+            try:
+                self.serialno_display.textChanged.disconnect(self.reinit)
+            except:
+                pass
             
-            self.serialno_display.textChanged.disconnect(self.reinit)
             if self.current_serial == '':
                 val = self.validate_serial()
                 if not val:
@@ -1240,10 +1244,6 @@ class MainWindow(QMainWindow):
             self.dbconn = DatabaseConn(self.config['database'])
             self.golden_sample = GoldenSample(db_model, self.config.get('tester_code', ''))
             # self.golden_sample = GoldenSample('Soniquemini', 'LSMPPRGT-01-0004648')
-            if 'S3' in db_model and 'M1' not in db_model:
-                self.device_model = 'S3'
-            else:
-                self.device_model = 'M1'
             self.model_display.setText(db_model)
         else:
             self.config['database'] = {}
@@ -1274,21 +1274,21 @@ class MainWindow(QMainWindow):
                 self.messages.setText('GNM2, GNM3, PDXC2 not detected')
 
     def write_csv(self):
-        now = datetime.now()
-        if self.mode_label.text() == 'DEVELOPMENT':
-            dayfile = f"DEV/results_{self.device_model}_{now.date().isoformat()}.csv"
-        else:
-            dayfile = f"PROD/results_{self.device_model}_{now.date().isoformat()}.csv"
-        if not os.path.exists(dayfile):
-            with open(dayfile, 'w', newline='') as file:
+            now = datetime.now()
+            if self.mode_label.text() == 'DEVELOPMENT':
+                dayfile = f"DEV/results_S3_{now.date().isoformat()}.csv"
+            else:
+                dayfile = f"PROD/results_S3_{now.date().isoformat()}.csv"
+            if not os.path.exists(dayfile):
+                with open(dayfile, 'w', newline='') as file:
+                    writer = csv.DictWriter(file, fieldnames=self.csv_headers, extrasaction='ignore')
+                    writer.writeheader()
+        
+            with open(dayfile, 'a', newline='') as file:
                 writer = csv.DictWriter(file, fieldnames=self.csv_headers, extrasaction='ignore')
-                writer.writeheader()
-    
-        with open(dayfile, 'a', newline='') as file:
-            writer = csv.DictWriter(file, fieldnames=self.csv_headers, extrasaction='ignore')
-            # final = self.head_details | self.all_results | self.tail_details
-            final = self.head_details | self.bringup_results | self.tail_details
-            writer.writerow(final)
+                # final = self.head_details | self.all_results | self.tail_details
+                final = self.head_details | self.bringup_results | self.tail_details
+                writer.writerow(final)
 
     def closeEvent(self, event):
         response = QMessageBox.question(self, 'Exit app', "Confirm exit?", Q_YES|Q_NO)

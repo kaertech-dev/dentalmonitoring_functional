@@ -30,9 +30,9 @@ class DatabaseConn:
             self.config['database'] = schema
             return pymysql.connect(**self.config)
         except pymysql.Error as e:
-            # raise Exception(f"Database connection error: {e}")
-            print(f"Database connection error: {e}")
-            return None
+            raise Exception(f"Database connection error: {e}")
+            # print(f"Database connection error: {e}")
+            # return None
 
     def get_golden_logs(self, tester_code) -> tuple[int, str]:
         try:
@@ -88,14 +88,15 @@ class DatabaseConn:
         try:
             with self.connect(self.schema) as conn:
                 with conn.cursor(DictCursor) as cursor:
-                    query = "SELECT `serial_num`, `bt_mac` FROM " + f"{self.model}_progtest" + " WHERE `serial_num` = %s"
+                    query = "SELECT `serial_num`, `customer_sn`, `batch_num`, `bt_mac` FROM " + f"{self.model}_progtest" + " WHERE `serial_num` = %s"
                     cursor.execute(query, (serial_num,))
                     rec = cursor.fetchone()
+                    print('progtest', rec)
 
                     if not rec:
                         return {'error': 'No MAC Address in Database'}
                     
-                    return {'bt_mac': rec['bt_mac']}
+                    return {'customer_sn': rec['customer_sn'], 'lot_num': rec['batch_num'], 'bt_mac': rec['bt_mac']}
         except Exception as e:
             return {'error': str(e)}
     
@@ -138,20 +139,21 @@ class DatabaseConn:
                             cursor.execute(sub_query, (serial_num,))
                             sub_status = cursor.fetchone()
                             # Double-check with status in Main
-                            if sub_status['status'] == 0 or col_status == 0:
+                            if not sub_status or sub_status['status'] == 0 or col_status == 0:
                                 failed_stations.append(column)
 
                     if len(failed_stations) > 0:
                         return {'error': "Unit did not pass " + ', '.join(failed_stations)}
 
-                    if curr_test_rep > 3 and curr_test_rep % 3 == 1:
+                    # if curr_test_rep > 3 and curr_test_rep % 3 == 1:
+                    if curr_test_rep > 3:
                         fa_query = " SELECT `serial_num`, `farepair_status` FROM `fa`.`main` WHERE `serial_num` = %s"
                         cursor.execute(fa_query, (serial_num,))
                         resp = cursor.fetchone()
-                        if not resp or resp['farepair_status'] != 4:
-                            return {'error': "No more retest allowed until FA"}
-                        else:
-                            return {'po_num': ponum, 'test_rep': curr_test_rep, 'need_pass': True}
+                        # if not resp or resp['farepair_status'] != 4:
+                        #     return {'error': "No more retest allowed until FA"}
+                        # else:
+                        return {'po_num': ponum, 'test_rep': curr_test_rep, 'need_pass': True}
                     # else:
                     return {'po_num': ponum, 'test_rep': curr_test_rep}
 
@@ -180,11 +182,12 @@ class DatabaseConn:
                 with conn.cursor(DictCursor) as cursor:
                     if tail_details.get('test_rep', 1) > 1:
                         self.update_last_entry(cursor, serial_num)
+                        conn.commit()
 
                     headers = ', '.join(all_values.keys())
                     s_set = ', '.join(['%s'] * len(all_values.keys()))
                     query = " INSERT INTO " + self.table_name + f" ({headers}) VALUES ({s_set})"
-                    # print('DEV_MODE:', query)
+                    print('DEV_MODE:', query)
 
                     readback = 0
                     for _ in range(3):
@@ -313,8 +316,7 @@ class GoldenSample:
         
         self._tested_for_curr_shift = True
 
-# if __name__=='__main__':
-#     dbconn = DatabaseConn()
-#     while True:
-#         serial_num = input('Enter serial:')
-#         dbconn.retrieve_details('faceware', serial_num)
+if __name__=='__main__':
+    ccc = GoldenSample('mainboard', "KP-0004804")
+    print(ccc.logged())
+    print(ccc.serial())

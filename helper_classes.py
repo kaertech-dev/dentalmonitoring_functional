@@ -4,8 +4,8 @@ import sys
 import cv2
 import pywifi
 import numpy as np
-# from datetime import datetime
 from pywifi import const
+from typing import overload
 
 import PyQt6.QtBluetooth as QtBt
 from PyQt6.QtWidgets import QApplication, QDialog, QGraphicsScene, QWidget, QButtonGroup, QGraphicsRectItem, QGraphicsLineItem, QMessageBox
@@ -82,7 +82,7 @@ class VideoThread(QThread):
         if type(source) == int:
             self.cap = SingletonCamera(source)
         else:
-            self.cap = cv2.VideoCapture(source)
+            self.cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, [cv2.CAP_PROP_READ_TIMEOUT_MSEC, 1000])
 
         if not self.cap.isOpened():
             self.cap.release()
@@ -91,11 +91,17 @@ class VideoThread(QThread):
     def run(self):
         while self._run_flag:
             ret, frame = self.cap.read()
-            if ret:
+            if not ret or frame is None:
+                print('exiting 1')
+                self.stream_error.emit('STREAM_FAIL')
+                break
+            else:
                 try:
                     self.change_pixmap_signal.emit(frame)
                 except:
+                    print('exiting 2')
                     self.stream_error.emit('STREAM_FAIL')
+                    break
 
     def stop(self):
         self._run_flag = False
@@ -155,7 +161,7 @@ class Bluetooth(QWidget):
         self.curr_idx = 0
         # self.timer.start()
         self.auto_abort_timer = QTimer()
-        self.auto_abort_timer.setInterval(1000 * 60) # 1 minute timeout
+        self.auto_abort_timer.setInterval(1000 * 30) # 1 minute timeout
     
     def set_mac(self, mac_address):
         self.mac_object = QtBt.QBluetoothAddress(mac_address)
@@ -320,6 +326,23 @@ class Bluetooth(QWidget):
         self.receiver.discoveryFinished.connect(self.done_disc)
         self.receiver.discoverServices()
 
+    def unpair_resp(self, address, pairing):
+        try:
+            self.local_device.pairingFinished.disconnect(self.unpair_resp)
+        except TypeError:
+            pass
+
+        print('unpaired?', self.local_device.pairingStatus(self.mac_object))
+
+    def dut_unpair(self):
+        try:
+            self.local_device.pairingFinished.disconnect(self.discover_services)
+        except TypeError:
+            pass
+
+        self.local_device.pairingFinished.connect(self.unpair_resp)
+        self.local_device.requestPairing(self.mac_object, QtBt.QBluetoothLocalDevice.Pairing.Unpaired)
+
     def dut_pairing(self):
         self.auto_abort_timer.start()
         self.parent().progress_msg.setText('PAIRING...')
@@ -437,8 +460,8 @@ class HTTPRequest(QObject):
         self.manager = QNetworkAccessManager(parent)
         self.request = QNetworkRequest()
         self.responses = {}
-
-    def read_response(self, request_id: str, ret_code: bool = False) -> QByteArray|tuple[bool,QByteArray]|None:
+    
+    def read_response(self, request_id: str) -> tuple[int,QByteArray]|None:
         # print('======')
         # print('Request Objects:')
         # for id, resp in self.responses.items():
@@ -448,30 +471,33 @@ class HTTPRequest(QObject):
         
         reply_object: QNetworkReply = self.responses.get(request_id)
         if not reply_object:
-            return None
-        
-        if reply_object.error() == QNetworkReply.NetworkError.NoError:
-            status_code = reply_object.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-            # content_type = reply_object.header(QNetworkRequest.KnownHeaders.ContentTypeHeader)
-            content_type = reply_object.rawHeader(b"Content-Type")
-            # print(f"- HTTP Request:", request_id, status_code, content_type)
+            return 0, None
 
-            # bnd_search = re.search(r'boundary="?([^";]+)"?', content_type)
-            # if not bnd_search:
-            #     byte_content = reply_object.readAll()
-            # else:
-            #     boundary = b"--" + bnd_search.group(1).encode('utf-8')
-            #     print('----', boundary)
-            #     byte_content = reply_object.readAll().split(boundary)
-            byte_content = reply_object.readAll()
-            this_obj = self.responses.pop(request_id)
-            this_obj.deleteLater()
-            if not ret_code:
-                return byte_content
-            else:
-                return status_code, byte_content
-        else:
-            return None
+        status_code = reply_object.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        byte_content = reply_object.readAll()
+        this_obj = self.responses.pop(request_id)
+        this_obj.deleteLater()
+        return status_code, byte_content
+        
+        # if reply_object.error() == QNetworkReply.NetworkError.NoError:
+        #     status_code = reply_object.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        #     # content_type = reply_object.header(QNetworkRequest.KnownHeaders.ContentTypeHeader)
+        #     content_type = reply_object.rawHeader(b"Content-Type")
+        #     # print(f"- HTTP Request:", request_id, status_code, content_type)
+
+        #     # bnd_search = re.search(r'boundary="?([^";]+)"?', content_type)
+        #     # if not bnd_search:
+        #     #     byte_content = reply_object.readAll()
+        #     # else:
+        #     #     boundary = b"--" + bnd_search.group(1).encode('utf-8')
+        #     #     print('----', boundary)
+        #     #     byte_content = reply_object.readAll().split(boundary)
+        #     byte_content = reply_object.readAll()
+        #     this_obj = self.responses.pop(request_id)
+        #     this_obj.deleteLater()
+        #     return status_code, byte_content
+        # else:
+        #     return reply_object.error(), None
 
     def delay_wrapper(self, slot_after, delay):
         QTimer.singleShot(delay, slot_after)
@@ -483,6 +509,7 @@ class HTTPRequest(QObject):
         self.responses[req_id] = net_reply
 
         if slot_after:
+            # QTimer.singleShot(delay, slot_after)
             if net_reply.isFinished():
                 QTimer.singleShot(delay, slot_after)
             else:
@@ -495,6 +522,7 @@ class HTTPRequest(QObject):
         self.responses[req_id] = net_reply
 
         if slot_after:
+            # QTimer.singleShot(delay, slot_after)
             if net_reply.isFinished():
                 QTimer.singleShot(delay, slot_after)
             else:
@@ -510,6 +538,7 @@ class HTTPRequest(QObject):
         self.responses[req_id] = net_reply
 
         if slot_after:
+            # QTimer.singleShot(delay, slot_after)
             if net_reply.isFinished():
                 QTimer.singleShot(delay, slot_after)
             else:
@@ -663,6 +692,7 @@ class StackedUI(QDialog):
         # self.gonio_widget = Goniometer(config.get('3-axis'))
 
         self.ui_led_results = {}
+        self.ui_led_widgets = {'red': self.red_img, 'green': self.green_img, 'blue': self.blue_img, 'orange': self.orange_img}
         self.test_limits = test_limits
 
         cam_params = config.get('cam_params')
@@ -730,6 +760,9 @@ class StackedUI(QDialog):
         self.bt_widget.set_mac(mac_address)
         self.bt_widget.dut_scanning()
 
+    def unpair_bt(self):
+        self.bt_widget.dut_unpair()
+
     def show_status(self, device_status: dict):
         tab_model = QStandardItemModel()
         self.tableView.setModel(tab_model)
@@ -782,24 +815,19 @@ class StackedUI(QDialog):
         for i in range(10):
             ret, cv_img = self.camera.read()
 
-        cv2.imwrite(f'{color}.jpg', cv_img)
+        # cv2.imwrite(f'{color}.jpg', cv_img)
         
         h, w, ch = cv_img.shape
         bytes_per_line = ch * w
         qt_img = QImage(cv_img.data, w, h, bytes_per_line, QImage.Format.Format_BGR888)
         qt_img = qt_img.scaledToHeight(220, Qt.TransformationMode.SmoothTransformation)
 
-        if color == 'red':
-            self.red_img.setPixmap(QPixmap.fromImage(qt_img))
-        elif color == 'green':
-            self.green_img.setPixmap(QPixmap.fromImage(qt_img))
-        elif color == 'blue':
-            self.blue_img.setPixmap(QPixmap.fromImage(qt_img))
-        elif color == 'orange':
-            self.orange_img.setPixmap(QPixmap.fromImage(qt_img))
-
-        # _, clipped = cv2.threshold(cv_img, 200, 255, cv2.THRESH_TRUNC)
-        # cv2.imwrite(f"{color}.jpg", clipped)
+        self.ui_led_widgets[color].setPixmap(QPixmap.fromImage(qt_img))
+        grayscale = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        ret, grayscale = cv2.threshold(grayscale, 200, 255, cv2.THRESH_BINARY)
+        mono_hist = cv2.calcHist([grayscale], [0], None, [256], [0,256])
+        white_blobs = sum(mono_hist[200:])
+        print(color, 'blobs', white_blobs)
         return self.check_color(cv_img, color)
 
     def bytesToImage(self, url_resp_content):

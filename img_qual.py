@@ -194,14 +194,18 @@ def http_api_test():
             print('---', resp.status_code, resp.content)
             if resp.status_code == 201:
                 image_name = resp.content.decode().get('center')
-                cv2.imshow(image_name, )
+                # cv2.imshow(image_name, resp.content)
+                print(image_name)
         elif 'end test' in inp:
             break
         else:
-            # print('--- invalid command')
-            # pass
-            resp = requests.get(f'http://{device_ip}/{inp}')
-            print('---', resp.status_code, resp.content.decode())
+            method, url = inp.split()
+            if method == 'get':
+                resp = requests.get(f'http://{device_ip}/{url}')
+                print('---', resp.status_code, resp.content.decode())
+            elif method == 'post':
+                resp = requests.post(f'http://{device_ip}/{url}')
+                print('---', resp.status_code, resp.content.decode())
 
 if __name__=="__main__":
     # other_main()

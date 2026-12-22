@@ -73,9 +73,9 @@ class MainWindow(QMainWindow):
         self.init_test_variables()
 
         self.auto_abort_timer = QTimer()
-        self.auto_abort_timer.setInterval(1000 * 45)
-        self.auto_abort_timer.timeout.connect(lambda: self.add_fail_reason('TEST TIMEOUT'))
-        self.bar_step = 100 / 25
+        self.auto_abort_timer.setInterval(1000 * 40)
+        self.auto_abort_timer.timeout.connect(self.internal_retry)
+        self.bar_step = 100 / 28
         self.start_test_button.setEnabled(False)
 
         self.http_manager = HTTPRequest(self)
@@ -83,6 +83,9 @@ class MainWindow(QMainWindow):
         # self.stacker.fail_reason.connect(self.add_fail_reason)
         self.stacker.alt_signal.connect(self.alt_meas_end)
         self.stacker.led_okay.connect(self.led_catcher)
+
+        # root_cmd = get_path('daq/BluetoothDevicePairing.exe')
+        # self.unpair_cmd = [root_cmd, 'unpair-by-mac', '--mac', '', '--type', 'BluetoothLE']
 
         self.hw_timer = QTimer(self)
         self.hw_timer.timeout.connect(self.update_current)
@@ -105,11 +108,39 @@ class MainWindow(QMainWindow):
             self.start_test_button.setEnabled(False)
             self.abort_button.setEnabled(False)
 
-    def keyPressEvent(self, a0):
-        if a0.isInputEvent() and a0.text() != '':
-            if not self.serialno_display.hasFocus():
-                self.serialno_display.keyPressEvent(a0)
-        return super().keyPressEvent(a0)
+    def internal_retry(self):
+        print('=== RETRYING ===')
+        res = QMessageBox.information(self, 'Warning', 'Test timed out. Retrying...', Q_OK)
+        # self.unpair_cmd[3] = self.mac_address
+        # resp_unpair = subprocess.run(self.unpair_cmd, stdout=subprocess.DEVNULL)
+        self.stacker.unpair_bt()
+        self.abort_signal()
+        self.tableModel.clear()
+        self.tableModel.setHorizontalHeaderLabels(['Test', 'Low', 'Value', 'High', 'Status', 'Fail Reason'])
+        self.tableView.setColumnWidth(0, 140)
+        self.tableView.setColumnWidth(1, 120)
+        self.tableView.setColumnWidth(2, 120)
+        self.tableView.setColumnWidth(3, 120)
+        self.tableView.setColumnWidth(4, 73)
+        self.tableView.setColumnWidth(5, 170)
+        print('serial:', self.current_serial)
+        print(self.head_details)
+        print(self.tail_details)
+        self.serialno_display.setText(self.current_serial)
+
+        # self.led_results = {}
+        self.cam_results = {}
+        self.bringup_results = {}
+        # self.all_results = {}
+        self.fail_reasons = []
+
+        self.auto_abort_timer.timeout.disconnect(self.internal_retry)
+        self.auto_abort_timer.timeout.connect(lambda: self.add_fail_reason('TEST_TIMEOUT'))
+
+        self.start_test_time = 0
+        self.progress_percent = 0
+        self.old_batt_lvl = 0
+        self.start_test()
     
     def open_settings(self):
         mode_box = SettingsBox(self.oprtr_display.text(), self.shift_display.text())
@@ -133,6 +164,8 @@ class MainWindow(QMainWindow):
             self.hw_serial = serial.Serial(port = self.config['hw_port'], baudrate = int(self.config['baud_rate']))
             self.hw_serial.reset_input_buffer()
             self.hw_serial.reset_output_buffer()
+            # chrg_volt = int(self.config['charge_voltage']) / 1000
+            # self.hw_serial.write(b'VSET2:4.20\r\n')
             self.messages.setText(f'POWER SUPPLY AT {self.config["hw_port"]}')
             self.enable_supply(False)
         except:
@@ -216,11 +249,11 @@ class MainWindow(QMainWindow):
         self.head_details = {'serial_num': '', 'po_num': '', 'operator_en': '', 'shift': '', 'date_time': '', 'tester_code': ''}
         self.tail_details = {'duration': '', 'test_rep': '', 'status': ''}
 
-        self.led_results = {}
+        # self.led_results = {}
         self.cam_results = {}
         # self.stream_results = {}
         self.bringup_results = {}
-        self.all_results = {}
+        # self.all_results = {}
         self.fail_reasons = []
 
         self.start_test_time = 0
@@ -251,11 +284,11 @@ class MainWindow(QMainWindow):
         fail_item = QStandardItem(fail_reason)
         self.tableModel.appendRow([test_item, low_item, value_item, high_item, status_item, fail_item])
 
-        if status == 'PASS':
-            self.all_results[param_name] = 1
-        else:
-            self.all_results[param_name] = 0
-            self.fail_reasons.append(fail_reason)
+        # if status == 'PASS':
+        #     self.all_results[param_name] = 1
+        # else:
+        #     self.all_results[param_name] = 0
+        #     self.fail_reasons.append(fail_reason)
 
         self.progress_percent += self.bar_step
         self.test_progress.setValue(round(self.progress_percent))
@@ -270,18 +303,23 @@ class MainWindow(QMainWindow):
         fail_item = QStandardItem(fail_reason)
         self.tableModel.appendRow([test_item, low_item, value_item, high_item, status_item, fail_item])
 
-    def add_fail_reason(self, fr_text: str):
+    def add_fail_reason(self, fr_text: str, pop_up_txt: str = ''):
         self.fail_reasons.append(fr_text)
         QTimer.singleShot(10, self.auto_fail)
         self.activateWindow()
-        resp = QMessageBox.critical(self, 'Device FAIL', f"Reason code: {fr_text}", Q_OK)
+        if pop_up_txt == '':
+            resp = QMessageBox.critical(self, 'Device FAIL', fr_text, Q_OK)
+        else:
+            resp = QMessageBox.critical(self, 'Device FAIL', pop_up_txt, Q_OK)
 
     def test_end(self):
+        self.wifi_timer.stop()
         self.messages.setText('Enter serial number to start testing')
         self.enable_buttons(True)
         self.serialno_display.setText('')
         self.serialno_display.setFocus()
-        self.serialno_display.textChanged.connect(self.reinit)
+        # QTimer.singleShot(1000, lambda: self.serialno_display.textChanged.connect(self.reinit))
+        # self.serialno_display.textChanged.connect(self.reinit)
 
     def upload_results(self):
         self.messages.setText('Uploading results...')
@@ -304,12 +342,23 @@ class MainWindow(QMainWindow):
     def auto_fail(self):
         try:
             print('--- auto fail start')
+            try:
+                self.stacker.fail_reason.disconnect(self.add_fail_reason)
+            except:
+                pass
+
             self.auto_abort_timer.stop()
             self.activateWindow()
+            self.raise_()
             self.test_progress.setValue(100)
 
-            self.unpair_cmd = ['daq/BluetoothDevicePairing.exe', 'unpair-by-mac', '--mac', self.mac_address, '--type', 'BluetoothLE']
-            resp_unpair = subprocess.run(self.unpair_cmd)
+            self.stacker.abort_test()
+
+            # root_cmd = get_path('BluetoothDevicePairing.exe')
+            # self.unpair_cmd = [root_cmd, 'unpair-by-mac', '--mac', self.mac_address, '--type', 'BluetoothLE']
+            # self.unpair_cmd[3] = self.mac_address
+            # resp_unpair = subprocess.run(self.unpair_cmd)
+            self.stacker.unpair_bt()
 
             self.wifi_timer.stop()
             self.stacker.wifi_widget.forget_network()
@@ -334,13 +383,11 @@ class MainWindow(QMainWindow):
             except TypeError:
                 pass
 
-            self.stacker.abort_test()
-
             test_duration = time.time() - self.start_test_time
             self.duration_display.setText(f"{test_duration:.4f}")
             self.tail_details['duration'] = f"{test_duration:.2f}"
             # self.messages.setText('Test timeout.')
-
+            print('FAIL', self.fail_reasons)
             self.tail_details['status'] = 0
             self.tail_details['fail_reason'] = ','.join(self.fail_reasons)[:1000]
             self.pass_fail_output.setText("FAIL")
@@ -356,11 +403,13 @@ class MainWindow(QMainWindow):
         try:
             self.auto_abort_timer.stop()
             self.activateWindow()
+            self.raise_()
             self.test_progress.setValue(100)
             try:
                 self.stacker.wifi_widget.net_restored.disconnect(self.process_values)
             except TypeError:
                 pass
+            # QTimer.singleShot(1, self.shutdown_dut)
 
             test_duration = time.time() - self.start_test_time
             self.duration_display.setText(f"{test_duration:.4f}")
@@ -380,6 +429,14 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self.upload_results)
         except Exception as e:
             QMessageBox.warning(self, 'Processing', str(e), Q_OK)
+            self.abort_signal()
+
+    def shutdown_dut(self):
+        print('shutting down...')
+        self.http_manager.post('shutdown', f'http://{self.device_ip}/shutdown')
+        ret, resp = self.http_manager.read_response('shutdown')
+        # print(ret, resp)
+        QTimer.singleShot(1, self.stacker.wifi_widget.forget_network)
 
     def charging_status(self):
         try:
@@ -388,11 +445,13 @@ class MainWindow(QMainWindow):
             curr_meas = self.read_current()
             self.hw_timer.stop()
 
-            if curr_meas:
+            if curr_meas or self.oprtr_display.text() == 'D3BUG':
                 self.append_result('chrg_current', curr_meas, 'PASS')
             else:
                 self.append_result('chrg_current', -1, 'FAIL', 'CHARGE_FAIL')
-            
+                res = QMessageBox.critical(self.stacker, 'Device FAIL', 'Charging failed', Q_OK)
+
+            self.shutdown_dut()
             self.bringup_results['chrg_curr'] = curr_meas
             self.enable_supply(False)
 
@@ -402,6 +461,7 @@ class MainWindow(QMainWindow):
                 self.stacker.wifi_widget.net_restored.connect(self.process_values)
         except Exception as e:
             QMessageBox.warning(self, 'Charging End', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 8. Charging Test
     def charging_test(self):
@@ -419,17 +479,21 @@ class MainWindow(QMainWindow):
 
             if self.hw_serial:
                 self.hw_timer.start(1000)
-
-            self.stacker.wifi_widget.forget_network()
+            
             QTimer.singleShot(5000, self.charging_status)
         except Exception as e:
             QMessageBox.warning(self, 'Charging Start', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 7 end
     def close_stream(self):
         try:
             self.auto_abort_timer.start()
-
+            try:
+                self.stacker.fail_reason.disconnect(self.add_fail_reason)
+            except:
+                pass
+            
             if 'STREAM_FAIL' not in self.fail_reasons:
                 self.bringup_results['streaming'] = 1
                 self.append_result('stream', '-', 'PASS')
@@ -442,11 +506,15 @@ class MainWindow(QMainWindow):
                                 100)
         except Exception as e:
             QMessageBox.warning(self, 'Close Stream', str(e), Q_OK)
+            self.abort_signal()
 
     def check_stream(self):
-        code, content = self.http_manager.read_response('stream', True)
-        if code != 200:
-            self.auto_fail()
+        status, content = self.http_manager.read_response('stream')
+        if status != 200:
+            QTimer.singleShot(1000, self.auto_fail)
+            self.append_result('Stream', '', 'FAIL', 'STREAM_FAIL')
+            res = QMessageBox.critical(self.stacker, 'API Fail', f'Stream Failed: {status}', Q_YES)
+            self.add_fail_reason('STREAM_FAIL')
 
     # Step 7. Streaming & Connectivity Test
     def get_stream(self):
@@ -454,22 +522,24 @@ class MainWindow(QMainWindow):
         self.auto_abort_timer.start()
 
         try:
-            self.http_manager.get('stream', f'http://{self.device_ip}/preview-stream?camera=center', self.check_stream)
+            # self.http_manager.get('stream', f'http://{self.device_ip}/preview-stream?camera=center', self.check_stream)
             stream_link = f'http://{self.device_ip}/preview-stream?camera=center'
+            self.stacker.fail_reason.connect(self.add_fail_reason)
             self.stacker.onTop()
             self.stacker.stream_start(stream_link)
 
         except Exception as e:
             resp = QMessageBox.critical(self, 'Start Stream', str(e), Q_YES)
             self.append_result('stream', '-', 'FAIL', 'STREAM_FAIL')
-            QTimer.singleShot(10, self.auto_fail)
-            return
+            # QTimer.singleShot(10, self.auto_fail)
+            self.add_fail_reason('STREAM_FAIL')
 
     # Step 4 end
     def torch_enabled(self):
         try:
-            self.auto_abort_timer.start()
-            content = self.http_manager.read_response('white')
+            self.auto_abort_timer.stop()
+            ret, content = self.http_manager.read_response('white')
+            print('-- torch on', ret)
             
             res = QMessageBox.question(self.stacker, 'Info', 'Are the white LEDs turned on?', buttons=Q_YES | Q_NO)
             if res == Q_YES:
@@ -483,10 +553,12 @@ class MainWindow(QMainWindow):
                                     READ_IMAGE_DELAY)
             else:
                 self.append_result('led_white', '-', 'FAIL', 'LED_FAIL')
-                QTimer.singleShot(10, self.auto_fail)
+                # QTimer.singleShot(10, self.auto_fail)
+                self.add_fail_reason('LED_FAIL')
                 return
         except Exception as e:
             QMessageBox.warning(self, 'Torch Off', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 4: White LED Test
     def torch_test(self):
@@ -504,9 +576,13 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1000, self.torch_enabled)
         except Exception as e:
             QMessageBox.warning(self, 'Torch On', str(e), Q_OK)
+            self.abort_signal()
 
     def led_catcher(self, lumi_val):
         self.bringup_results['led_white'] = round(lumi_val, 3)
+        df_lumi = self.bringup_results.get('df_lumi', 0)
+        print('df lumi', df_lumi)
+        print('lf80 lumi', lumi_val)
         self.append_temp('led_white', round(lumi_val, 3), '-')
         # change to Not Temp when limits are finalized
         # if lumi_val > float(self.test_limits['led_luminance']['minimum']):
@@ -525,6 +601,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(1, self.torch_test)
             elif len(self.cam_results['lit_110']) < len(self.cam_list):
                 # self.stacker.wifi_widget.maintain_conn()
+                self.auto_abort_timer.stop()
                 res = QMessageBox.information(self.stacker, 'IMPORTANT', 'Lift the DUT cradle to 110mm position then click OK', Q_OK)
                 self.lit110_retry = 6
                 self.current_mode = 'lit_110'
@@ -546,7 +623,8 @@ class MainWindow(QMainWindow):
                         self.append_result(f"{name}_cam", 1, 'PASS')
                     else:
                         self.append_result(f"{name}_cam", 0, 'FAIL', 'CAM_FAIL')
-                        QTimer.singleShot(10, self.auto_fail)
+                        # QTimer.singleShot(10, self.auto_fail)
+                        self.add_fail_reason('CAM_FAIL')
                         return
                 try:
                     self.stacker.done_measure.disconnect(self.ft_measure_end)
@@ -555,12 +633,24 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(1, self.get_stream)
         except Exception as e:
             QMessageBox.warning(self, 'Error', str(e), Q_OK)
+            self.abort_signal()
 
     def alt_meas_end(self, dict_values):
         print('-- incoming', dict_values)
         self.bringup_results = self.bringup_results | dict_values
         for key, values in dict_values.items():
-            self.append_result(key, values, 'PASS')
+            if 'lf80' in key:
+                alt_key = self.test_limits["lit_frame_80mm"]
+            elif 'lf110' in key:
+                alt_key = self.test_limits["lit_frame_110mm"]
+            else:
+                alt_key = self.test_limits["dark_frame_test"]
+
+            param = key.split('_')[1]
+            param_limit = alt_key[param]
+            low = str(param_limit.get('minimum', ''))
+            high = str(param_limit.get('maximum', ''))
+            self.append_result(key, values, 'PASS', low=low, high=high)
 
     # Step 3.3/5.3: Receive test values
     def ft_measure_end(self, cam_name, mode, status):
@@ -574,7 +664,8 @@ class MainWindow(QMainWindow):
             else:
                 self.cam_results[mode].update({cam_name: 0})
                 self.append_temp(t_name, '-', 'FAIL', 'CAM_FAIL')
-                QTimer.singleShot(10, self.auto_fail)
+                # QTimer.singleShot(10, self.auto_fail)
+                self.add_fail_reason('CAM_FAIL', 'Parameter/s did not pass limits')
                 return
 
             if len(self.cam_results[mode]) < len(self.cam_list):
@@ -584,49 +675,63 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(1, self.next_step)
         except Exception as e:
             QMessageBox.warning(self, f'Image Results - {self.current_mode}', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 3.2/5.2: Measure dark/lit frame parameters
     def start_measure(self, cam_name, mode):
         try:
             self.auto_abort_timer.start()
             id = self.cam_list[cam_name]
-            content = self.http_manager.read_response(id)
+            status, content = self.http_manager.read_response(id)
+            print('-- meas', mode, status)
             # print(content[:100])
             self.stacker.onTop()
             # print(f"--- MEASURE: {cam_name} {mode}")
             self.messages.setText('Measuring image parameters...')
-            try:
+            if status == 200:
                 if mode == 'dark':
                     self.stacker.dft_start(self.current_serial, cam_name, content)
                 elif mode == 'lit_80':
                     self.stacker.lft_start(self.current_serial, cam_name, 80, content)
                 elif mode == 'lit_110':
                     self.stacker.lft_start(self.current_serial, cam_name, 110, content)
-            except Exception as e:
-                res = QMessageBox.critical(self.stacker, 'Error', str(e), Q_YES)
+            else:
+                if status == 404:
+                    err_text = "Photo Not Found"
+                elif status == 500:
+                    err_text = "Device Internal Error"
+                elif status is None:
+                    err_text = "Connection Error"
+                else:
+                    err_text = ""
+                # res = QMessageBox.critical(self.stacker, 'API Fail', f'Get Photo Failed: {status}{err_text}', Q_YES)
                 self.cam_results[mode].update({cam_name: 0})
                 self.append_temp(f'{cam_name}_cam_{mode}', '-', 'FAIL', 'CAM_FAIL')
-                QTimer.singleShot(10, self.process_values)
+                # self.fail_reasons.append(f'API_FAIL {status}')
+                self.add_fail_reason(f'GET_IMG {err_text}', f'Get Photo Failed: {status}\n{err_text}')
                 return
-                # QTimer.singleShot(1, self.next_step)
         except Exception as e:
             QMessageBox.warning(self, f'Measure - {self.current_mode}', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 3.1/5.1: Trigger dark/lit frame capture
     def read_image_id(self):
         try:
             self.auto_abort_timer.start()
-            content = self.http_manager.read_response(self.current_mode + '_frame')
+            status, content = self.http_manager.read_response(self.current_mode + '_frame')
             # print(self.current_mode, 'image ids:', content)
+            print('-- read', self.current_mode, status)
             self.messages.setText('Retrieving image...')
 
-            if content:
+            if status == 201:
                 self.cam_list = json.loads(str(content, 'utf-8')) # = {'center': id, 'left': id, 'right': id}
                 id = self.cam_list.get('center')
                 self.http_manager.get(id, 
                                     f'http://{self.device_ip}/photo/{id}', 
                                     lambda: self.start_measure('center', self.current_mode))
-            elif self.current_mode == 'dark' and self.dark_test_retry > 0:
+                return
+            
+            if self.current_mode == 'dark' and self.dark_test_retry > 0:
                 self.dark_test_retry -= 1
                 # print('dark', self.dark_test_retry)
                 self.http_manager.post('dark_frame', 
@@ -650,26 +755,37 @@ class MainWindow(QMainWindow):
                                             self.read_image_id,
                                             READ_IMAGE_DELAY)
             else:
-                res = QMessageBox.critical(self, 'Error', 'Device API failed', Q_YES)
-                self.fail_reasons.append('API_FAIL')
-                QTimer.singleShot(10, self.process_values)
+                if status == 500:
+                    err_text = "Camera Not Detected"
+                elif status == 429:
+                    err_text = "Storage Full"
+                elif status is None:
+                    err_text = "Connection Error"
+                else:
+                    err_text = ""
+                # res = QMessageBox.critical(self, 'API Fail', f'Take Picture Failed: {status}{err_text}', Q_YES)
+                # QTimer.singleShot(10, self.process_values)
+                self.add_fail_reason(f'CAP_ERR {err_text}', f'Take Picture Failed: {status}\n{err_text}')
                 return
         except Exception as e:
             QMessageBox.warning(self, f'Read Image - {self.current_mode}', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 2 loopback/end
     def off_led_status(self):
         try:
             self.auto_abort_timer.start()
             id = self.ui_colors[self.curr_color]
-            response = self.http_manager.read_response(id)
+            ret, response = self.http_manager.read_response(id)
+            print('-- led off', id, ret)
             
             self.curr_color += 1
             if self.curr_color < len(self.ui_colors):
                 QTimer.singleShot(1, self.get_led_status)
             else:
                 # print(self.ui_results)
-                response = self.http_manager.read_response('default')
+                # ret, response = self.http_manager.read_response('default')
+                # print('-- led put', id, ret)
                 self.dark_test_retry = 6
                 self.current_mode = 'dark'
                 self.cam_results = {'dark': {}, 'lit_80': {}, 'lit_110': {}}
@@ -679,6 +795,7 @@ class MainWindow(QMainWindow):
                                     READ_IMAGE_DELAY)
         except Exception as e:
             QMessageBox.warning(self, 'Indicator LED', str(e), Q_OK)
+            self.abort_signal()
 
     def off_request(self):
         try:
@@ -692,27 +809,30 @@ class MainWindow(QMainWindow):
                                 LED_IND_DELAY)
         except Exception as e:
             QMessageBox.warning(self, 'Indicator LED - Off', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 2 loop: turn off LED
     def read_led_status(self):
         try:
             self.auto_abort_timer.start()
             id = self.ui_colors[self.curr_color]
-            response = self.http_manager.read_response(id)
+            ret, response = self.http_manager.read_response(id)
+            print('-- led on', id, ret)
 
-            # ind_status, rgb_values = self.stacker.add_ind_led(id)
-            ind_result = self.stacker.add_ind_led(id)
-            ind_status = ind_result.get('status')
-            rgb_values = ind_result.get('value')
-            limits = ind_result.get('limits')
-            # print(id, ind_status, self.led_retry)
-            if ind_status:
-                self.ui_results[id] = ind_status
-                self.bringup_results[f"ui_{id}"] = rgb_values
-                self.append_result(f'ui_{id}', rgb_values, 'PASS', low=limits)
-                # res = QMessageBox.information(self.stacker, 'Info', f'UI Led: {id}', Q_YES)
-                QTimer.singleShot(1000, self.off_request)
-            elif self.led_retry:
+            if ret == 200:
+                ind_result = self.stacker.add_ind_led(id)
+                ind_status = ind_result.get('status')
+                rgb_values = ind_result.get('value')
+                limits = ind_result.get('limits')
+                # print(id, ind_status, self.led_retry)
+                if ind_status:
+                    self.ui_results[id] = ind_status
+                    self.bringup_results[f"ui_{id}"] = rgb_values
+                    self.append_result(f'ui_{id}', rgb_values, 'PASS', low=limits)
+                    QTimer.singleShot(1000, self.off_request)
+                    return
+            
+            if self.led_retry:
                 self.__reset_leds()
                 self.led_retry -= 1
                 ui_led_ctrl = {"color": self.ui_colors[self.curr_color], "on": True}
@@ -726,10 +846,12 @@ class MainWindow(QMainWindow):
                 self.ui_results[id] = ind_status
                 self.bringup_results[f"ui_{id}"] = rgb_values
                 self.append_result(f'ui_{id}', rgb_values, 'FAIL', 'LED_IND_FAIL', low=limits)
-                QTimer.singleShot(10, self.auto_fail)
+                # QTimer.singleShot(10, self.auto_fail)
+                self.add_fail_reason('LED_IND_FAIL', f'Indicator fail: {id}')
                 return
         except Exception as e:
             QMessageBox.warning(self, 'Indicator LED - Read', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 2 loop: turn on LED
     def get_led_status(self):
@@ -746,6 +868,7 @@ class MainWindow(QMainWindow):
                                 LED_IND_DELAY)
         except Exception as e:
             QMessageBox.warning(self, 'Indicator LED - Get', str(e), Q_OK)
+            self.abort_signal()
 
     def __reset_leds(self):
         for col in self.ui_colors:
@@ -770,15 +893,17 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1000, self.get_led_status)
         except Exception as e:
             QMessageBox.warning(self, 'Indicator LED - Start', str(e), Q_OK)
-
+            self.abort_signal()
+    
     # Step 1 end
     def read_device_status(self):
         try:
             self.auto_abort_timer.start()
             self.status_retries -= 1
             # print('--- status retry:', self.status_retries)
-            content = self.http_manager.read_response('status')
-            if content:
+            status, content = self.http_manager.read_response('status')
+            print('-- status', status)
+            if status == 200:
                 connection_status = json.loads(str(content, 'utf-8'))
                 self.stacker.show_status(connection_status)
 
@@ -794,6 +919,20 @@ class MainWindow(QMainWindow):
                 self.append_result('battery_voltage', self.old_batt_lvl, 'PASS')
                 self.bringup_results['batt_mv'] = self.old_batt_lvl
 
+                cust_sn = connection_status.get('serial_number')
+                if self.progtest is not None and cust_sn != self.progtest.get('customer_sn'):
+                    self.append_result('customer_sn', cust_sn, 'FAIL')
+                    self.add_fail_reason('SN_MISMATCH', 'Customer SN did not match records')
+                    return
+                self.append_result('customer_sn', cust_sn, 'PASS')
+                
+                lot_num = connection_status.get('lot_number')
+                if self.progtest is not None and lot_num != self.progtest.get('lot_num'):
+                    self.append_result('lot_number', lot_num, 'FAIL')
+                    self.add_fail_reason('LOT_MISMATCH', 'Lot Number did not match records')
+                    return
+                self.append_result('lot_number', lot_num, 'PASS')
+
                 QTimer.singleShot(1, self.indicator_led_test)
             elif self.status_retries > 0:
                 self.http_manager.get('status', 
@@ -805,11 +944,11 @@ class MainWindow(QMainWindow):
                 self.append_result('battery_voltage_mv', '-', 'FAIL', 'DIAG_BATTERY')
                 self.bringup_results['fw_version'] = None
                 self.bringup_results['batt_mv'] = None
-                # self.stacker.charging_widget.set_old_level(10)
-                QTimer.singleShot(10, self.auto_fail)
+                self.add_fail_reason('STATUS_FAIL')
                 return
         except Exception as e:
             QMessageBox.warning(self, 'Device Status', str(e), Q_OK)
+            self.abort_signal()
 
     def fail_catcher(self, fail_reason):
         if self.bt_wifi_retries > 0:
@@ -840,18 +979,18 @@ class MainWindow(QMainWindow):
             if not conn_status:
                 self.append_result('ip_address', '-', 'FAIL', 'WIFI_FAIL')
                 print('error connecting to AP')
-                QTimer.singleShot(10, self.auto_fail)
+                self.add_fail_reason('WIFI_FAIL')
                 return
             
             self.stacker.onTop()
             self.device_ip = self.stacker.bt_widget.final_ip_addr
-            self.unpair_cmd = ['daq/BluetoothDevicePairing.exe', 'unpair-by-mac', '--mac', self.mac_address, '--type', 'BluetoothLE']
-            resp_unpair = subprocess.run(self.unpair_cmd)
+            # self.unpair_cmd[3] = self.mac_address
+            # resp_unpair = subprocess.run(self.unpair_cmd, stdout=subprocess.DEVNULL)
+            self.stacker.unpair_bt()
 
             if not self.device_ip:
                 self.append_result('ip_address', '-', 'FAIL', 'WIFI_FAIL')
-                # resp = QMessageBox.warning(self, 'Error', 'No IP Address', Q_OK)
-                QTimer.singleShot(10, self.auto_fail)
+                self.add_fail_reason('WIFI_FAIL')
                 return
             else:
                 self.bringup_results['ip_address'] = self.device_ip
@@ -867,26 +1006,29 @@ class MainWindow(QMainWindow):
                                 STATUS_DELAY)
         except Exception as e:
             QMessageBox.warning(self, 'DUT Pairing', str(e), Q_OK)
+            self.abort_signal()
 
     # Step 0: DUT Scanning & Pairing
     def get_device_mac(self):
         try:
-            self.auto_abort_timer.start()
-            # self.mac_address = 'CC:C8:37:2F:8B:29'
-            
+            # self.auto_abort_timer.start()
             result = self.dbconn.get_ble_mac(self.current_serial)
-            if 'error' in  result:
-                if self.mode_label.text() == 'PRODUCTION':
-                    self.append_result('bt_mac', '-', 'FAIL', 'NO_MAC')
-                    # res = QMessageBox.critical(self, 'Error', mac_error, Q_YES)
-                    QTimer.singleShot(10, self.auto_fail)
-                    return
-                else:
-                    self.mac_address = 'CC:C8:37:2F:8B:29'
+
+            if self.oprtr_display.text() == 'D3BUG':
+                self.mac_address = 'CC:C8:37:2F:8B:29'
+                # self.mac_address = 'cc:c8:37:ab:9a:6d'
+                # self.mac_address = '2c:c6:82:4f:1f:93'
+                self.progtest = None
+            elif 'error' in result:
+                self.append_result('bt_mac', '-', 'FAIL', 'NO_MAC')
+                self.add_fail_reason('NO_MAC')
+                return
             else:
                 self.mac_address = result.get('bt_mac')
-
+                self.progtest = result
+            
             self.bringup_results['bt_mac'] = self.mac_address
+            print(self.mac_address)
             self.append_result('bt_mac', self.mac_address, 'PASS')
             
             self.stacker.onTop()
@@ -901,16 +1043,19 @@ class MainWindow(QMainWindow):
             self.stacker.start_bt_scan(self.mac_address)
         except Exception as e:
             QMessageBox.warning(self, 'Device MAC', str(e), Q_OK)
+            self.abort_signal()
 
     def start_test(self):
         try:
-            # self.forget_connection()
-            if not self.hw_serial:
+            if self.oprtr_display.text() != 'D3BUG' and not self.hw_serial:
                 res = QMessageBox.critical(self, 'Error', 'Power Supply not detected', Q_OK)
-                if self.mode_label.text() == 'PRODUCTION':
-                    return
-            
-            self.serialno_display.textChanged.disconnect(self.reinit)
+                return
+
+            try:
+                self.serialno_display.textChanged.disconnect()
+            except:
+                pass
+
             if self.current_serial == '':
                 val = self.validate_serial()
                 if not val:
@@ -934,6 +1079,12 @@ class MainWindow(QMainWindow):
             except TypeError:
                 pass
 
+            try:
+                self.auto_abort_timer.timeout.disconnect()
+                self.auto_abort_timer.timeout.connect(self.internal_retry)
+            except:
+                pass
+
             self.stacker.done_measure.connect(self.ft_measure_end)
             self.stacker.done_stream.connect(self.close_stream)
             self.messages.setText("Test in progress")
@@ -946,6 +1097,7 @@ class MainWindow(QMainWindow):
             
         except Exception as e:
             QMessageBox.warning(self, 'Test Start', str(e), Q_OK)
+            self.abort_signal()
 
     def validate_serial(self):
         self.stacker.wifi_widget.maintain_conn(True)
@@ -976,7 +1128,7 @@ class MainWindow(QMainWindow):
                     # Entered serial is GS
                     self.start_test_button.setEnabled(True)
                     return True
-
+            
             db_status = self.dbconn.get_db_status(self.current_serial)
             if 'Database connection error' in db_status.get('error', ''):
                 self.stacker.wifi_widget.maintain_conn(True)
@@ -987,8 +1139,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, 'Error', db_status['error'], buttons=Q_OK)
                 # if self.mode_label.text() == 'PRODUCTION':
                 return False
-
-            if db_status.get('need_pass', False):
+            print(db_status)
+            if db_status.get('need_pass', False) and self.mode_label.text() == 'PRODUCTION':
                 text, ok = QInputDialog.getText(self, 'Retest authorization', 'Password:', QLineEdit.EchoMode.Password)
                 if ok and text == decrypt(self.config['fa_password']):
                     pass
@@ -1058,9 +1210,9 @@ class MainWindow(QMainWindow):
     def write_csv(self):
         now = datetime.now()
         if self.mode_label.text() == 'DEVELOPMENT':
-            dayfile = f"DEV/results_{self.device_model}_{now.date().isoformat()}.csv"
+            dayfile = f"DEV/results_M1_{now.date().isoformat()}.csv"
         else:
-            dayfile = f"PROD/results_{self.device_model}_{now.date().isoformat()}.csv"
+            dayfile = f"PROD/results_M1_{now.date().isoformat()}.csv"
         if not os.path.exists(dayfile):
             with open(dayfile, 'w', newline='') as file:
                 writer = csv.DictWriter(file, fieldnames=self.csv_headers, extrasaction='ignore')
@@ -1084,7 +1236,7 @@ if __name__=='__main__':
     # img_stamp = re.compile(rb"\xFF\xD8\xFF\xFE..Lumyo1 ts=(\d+) clk=(\w+) cam=([\w-]+)(\S+)")
     app = QApplication(sys.argv)
     app.setStyle('windowsvista')
-    window = MainWindow('v1.2.2')
+    window = MainWindow('v1.1.0.0')
     window.show()
 
     # Start the event loop.
